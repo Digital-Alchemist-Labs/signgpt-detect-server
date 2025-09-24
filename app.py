@@ -5,9 +5,13 @@ import numpy as np
 import cv2
 import mediapipe as mp
 try:
-    from openvino.runtime import Core
-except ImportError:
     from openvino import Core
+except ImportError:
+    try:
+        from openvino.runtime import Core
+    except ImportError:
+        Core = None
+        logger.error("OpenVINO not available")
 from fastapi import FastAPI, WebSocket, HTTPException, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -108,33 +112,74 @@ class SignLanguageProcessor:
         # Camera settings
         self.flip_camera = False         # Camera horizontal flip (mirror mode)
 
-        # Load OpenVINO model
-        self.compiled_model = self.load_openvino_model()
+        # Load OpenVINO model (can be disabled for testing)
+        skip_model_loading = os.getenv('SKIP_MODEL_LOADING', 'false').lower() == 'true'
+        if skip_model_loading:
+            logger.warning("Model loading skipped due to SKIP_MODEL_LOADING environment variable")
+            self.compiled_model = None
+        else:
+            self.compiled_model = self.load_openvino_model()
+            
         if self.compiled_model:
-            self.input_layer = self.compiled_model.input(0)
-            self.output_layer = self.compiled_model.output(0)
-            logger.info("OpenVINO model initialized successfully")
+            try:
+                self.input_layer = self.compiled_model.input(0)
+                self.output_layer = self.compiled_model.output(0)
+                logger.info("OpenVINO model initialized successfully")
+            except Exception as e:
+                logger.error("Failed to initialize model layers: %s", e)
+                self.compiled_model = None
 
     def load_openvino_model(self):
-        """Load OpenVINO model from local files"""
+        """Load OpenVINO model from local files with enhanced error handling"""
         try:
+            # Check if OpenVINO Core is available
+            if Core is None:
+                logger.warning("OpenVINO not available, model loading skipped")
+                return None
+                
+            # Create OpenVINO Core instance
             ie = Core()
             model_dir = os.path.join(os.path.dirname(
                 __file__), "ckpts", "openvino_ir")
             model_xml = os.path.join(model_dir, "model.xml")
             model_bin = os.path.join(model_dir, "model.bin")
 
+            # Check if model files exist
             if not os.path.exists(model_xml) or not os.path.exists(model_bin):
-                logger.error("OpenVINO model files not found at %s", model_dir)
+                logger.warning("OpenVINO model files not found at %s", model_dir)
+                logger.warning("Server will run without recognition capability")
                 return None
 
-            model = ie.read_model(model=model_xml, weights=model_bin)
-            compiled_model = ie.compile_model(model=model, device_name="CPU")
-            logger.info(
-                "OpenVINO model loaded successfully from %s", model_dir)
-            return compiled_model
+            # Validate model files are not empty
+            if os.path.getsize(model_xml) == 0 or os.path.getsize(model_bin) == 0:
+                logger.warning("OpenVINO model files are empty")
+                return None
+
+            logger.info("Loading OpenVINO model from %s", model_dir)
+            
+            # Read model with error handling
+            try:
+                model = ie.read_model(model=model_xml, weights=model_bin)
+            except Exception as e:
+                logger.error("Failed to read OpenVINO model: %s", e)
+                return None
+            
+            # Compile model with CPU device and error handling
+            try:
+                # Set CPU configuration to avoid floating point exceptions
+                compiled_model = ie.compile_model(
+                    model=model, 
+                    device_name="CPU",
+                    config={"CPU_THREADS_NUM": "1"}  # Use single thread to avoid issues
+                )
+                logger.info("OpenVINO model compiled successfully")
+                return compiled_model
+            except Exception as e:
+                logger.error("Failed to compile OpenVINO model: %s", e)
+                return None
+                
         except Exception as e:
-            logger.error("Failed to load OpenVINO model: %s", e)
+            logger.error("Unexpected error during model loading: %s", e)
             return None
 
     def landmarkxy2list(self, landmark_list):
@@ -217,9 +262,9 @@ class SignLanguageProcessor:
                 len(self.hands_keypoints) >= self.min_frames_required)
 
     def recognize_sign(self):
-        """Recognize sign language with timing control"""
+        """Recognize sign language with timing control and enhanced error handling"""
         if not self.compiled_model:
-            logger.warning("Model not loaded")
+            logger.warning("Model not loaded - recognition unavailable")
             return None, 0
 
         # Check if we can perform recognition
@@ -232,48 +277,92 @@ class SignLanguageProcessor:
 
         try:
             if len(self.hands_keypoints) > 0:
-                hands_keypoints = np.array(self.hands_keypoints)
-                frames_len = hands_keypoints.shape[0]
+                # Validate keypoints data
+                try:
+                    hands_keypoints = np.array(self.hands_keypoints, dtype=np.float32)
+                    frames_len = hands_keypoints.shape[0]
+                    
+                    if frames_len == 0:
+                        logger.warning("No valid keypoints for recognition")
+                        return None, 0
+                        
+                except Exception as e:
+                    logger.error("Error converting keypoints to numpy array: %s", e)
+                    return None, 0
 
-                # Use same sampling strategy as reference
-                ids = np.round(np.linspace(0, frames_len - 1, 60)).astype(int)
-                keypoint_sequence = hands_keypoints[ids, ...]
-                # OpenVINO input format - same as reference
-                input_data = keypoint_sequence.reshape(
-                    1, 60, 42, 2).astype(np.float32)
+                try:
+                    # Use same sampling strategy as reference
+                    ids = np.round(np.linspace(0, frames_len - 1, 60)).astype(int)
+                    keypoint_sequence = hands_keypoints[ids, ...]
+                    
+                    # Validate input shape
+                    expected_shape = (60, 84)
+                    if keypoint_sequence.shape != expected_shape:
+                        logger.error("Invalid keypoint sequence shape: %s, expected: %s", 
+                                   keypoint_sequence.shape, expected_shape)
+                        return None, 0
+                    
+                    # OpenVINO input format - same as reference
+                    input_data = keypoint_sequence.reshape(1, 60, 42, 2).astype(np.float32)
+                    
+                    # Validate for NaN or infinite values
+                    if np.any(np.isnan(input_data)) or np.any(np.isinf(input_data)):
+                        logger.error("Input data contains NaN or infinite values")
+                        return None, 0
 
-                # OpenVINO inference - same as reference
-                output = self.compiled_model([input_data])[self.output_layer]
-                # Softmax application - same as reference
-                exp_out = np.exp(output - np.max(output))
-                softmax_out = exp_out / np.sum(exp_out)
+                except Exception as e:
+                    logger.error("Error preparing input data: %s", e)
+                    return None, 0
 
-                label_index = np.argmax(softmax_out)
-                confidence = float(softmax_out[0, label_index])
+                try:
+                    # OpenVINO inference with error handling
+                    output = self.compiled_model([input_data])[self.output_layer]
+                    
+                    # Validate output
+                    if output is None or len(output) == 0:
+                        logger.error("Model inference returned empty output")
+                        return None, 0
+                    
+                    # Softmax application with numerical stability
+                    output_max = np.max(output)
+                    exp_out = np.exp(output - output_max)
+                    softmax_out = exp_out / np.sum(exp_out)
+                    
+                    # Validate softmax output
+                    if np.any(np.isnan(softmax_out)) or np.any(np.isinf(softmax_out)):
+                        logger.error("Softmax output contains NaN or infinite values")
+                        return None, 0
 
-                # Apply confidence threshold
-                if confidence < self.confidence_threshold:
-                    logger.info("Low confidence: %.4f < %.4f",
-                                confidence, self.confidence_threshold)
-                    return None, confidence
+                    label_index = np.argmax(softmax_out)
+                    confidence = float(softmax_out[0, label_index])
 
-                label = self.korean[label_index] if label_index < len(
-                    self.korean) else ""
-                logger.info(
-                    "Recognition successful: %s (confidence: %.4f)", label, confidence)
+                    # Apply confidence threshold
+                    if confidence < self.confidence_threshold:
+                        logger.info("Low confidence: %.4f < %.4f",
+                                    confidence, self.confidence_threshold)
+                        return None, confidence
 
-                # Update timing and clear processed frames for next recognition
-                self.last_recognition_time = current_time
-                # Keep only recent frames to prevent overlap
-                self.hands_keypoints = self.hands_keypoints[-20:] if len(
-                    self.hands_keypoints) > 20 else []
+                    label = self.korean[label_index] if label_index < len(
+                        self.korean) else ""
+                    logger.info(
+                        "Recognition successful: %s (confidence: %.4f)", label, confidence)
 
-                return label, confidence
+                    # Update timing and clear processed frames for next recognition
+                    self.last_recognition_time = current_time
+                    # Keep only recent frames to prevent overlap
+                    self.hands_keypoints = self.hands_keypoints[-20:] if len(
+                        self.hands_keypoints) > 20 else []
+
+                    return label, confidence
+
+                except Exception as e:
+                    logger.error("Error during model inference: %s", e)
+                    return None, 0
 
             return None, 0
 
         except Exception as e:
-            logger.error("Recognition error: %s", e)
+            logger.error("Unexpected recognition error: %s", e)
             return None, 0
 
         finally:
