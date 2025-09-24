@@ -5,6 +5,6 @@ pydantic
 opencv-python
 mediapipe
 numpy
-openvino
+openvino==2024.1.0
 PyYAML
 python-multipart

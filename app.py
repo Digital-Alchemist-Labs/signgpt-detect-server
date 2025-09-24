@@ -7,13 +7,12 @@ import mediapipe as mp
 import signal
 import sys
 try:
-    from openvino import Core
+    from openvino.runtime import Core
 except ImportError:
     try:
-        from openvino.runtime import Core
+        from openvino import Core
     except ImportError:
         Core = None
-        logger.error("OpenVINO not available")
 from fastapi import FastAPI, WebSocket, HTTPException, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -33,9 +32,12 @@ app = FastAPI(title="SignGPT Server",
               description="Sign Language Processing API", version="1.0.0")
 
 # Signal handler for floating point exceptions
+
+
 def signal_handler(signum, frame):
     logger.error(f"Received signal {signum}. Shutting down gracefully...")
     sys.exit(1)
+
 
 # Register signal handlers
 signal.signal(signal.SIGFPE, signal_handler)  # Floating point exception
@@ -124,11 +126,14 @@ class SignLanguageProcessor:
         self.flip_camera = False         # Camera horizontal flip (mirror mode)
 
         # Load OpenVINO model with fallback options
-        self.use_dummy_model = os.getenv('USE_DUMMY_MODEL', 'false').lower() == 'true'
-        skip_model_loading = os.getenv('SKIP_MODEL_LOADING', 'false').lower() == 'true'
-        
+        self.use_dummy_model = os.getenv(
+            'USE_DUMMY_MODEL', 'false').lower() == 'true'
+        skip_model_loading = os.getenv(
+            'SKIP_MODEL_LOADING', 'false').lower() == 'true'
+
         if skip_model_loading:
-            logger.warning("Model loading skipped due to SKIP_MODEL_LOADING environment variable")
+            logger.warning(
+                "Model loading skipped due to SKIP_MODEL_LOADING environment variable")
             self.compiled_model = None
         elif self.use_dummy_model:
             logger.warning("Using dummy model for testing")
@@ -137,7 +142,8 @@ class SignLanguageProcessor:
             self.compiled_model = self.load_openvino_model()
             # If model loading fails, fall back to dummy mode
             if self.compiled_model is None:
-                logger.warning("Model loading failed, falling back to dummy mode")
+                logger.warning(
+                    "Model loading failed, falling back to dummy mode")
                 self.use_dummy_model = True
                 self.compiled_model = "dummy"
 
@@ -191,33 +197,61 @@ class SignLanguageProcessor:
 
             # Compile model with CPU device and enhanced error handling
             try:
-                # Try different CPU configurations to avoid floating point exceptions
+                import threading
+                import time
+
+                # Try different CPU configurations for OpenVINO 2024.1.0
                 cpu_configs = [
-                    {"CPU_THREADS_NUM": "1", "CPU_BIND_THREAD": "NO"},
-                    {"CPU_THREADS_NUM": "1"},
-                    {"INFERENCE_PRECISION_HINT": "f32"},
-                    {}  # Default config as fallback
+                    {},  # Default config first (most likely to work)
+                    {"PERFORMANCE_HINT": "LATENCY"},
+                    {"INFERENCE_NUM_THREADS": "1"},
+                    {"ENABLE_CPU_PINNING": "NO"},
                 ]
-                
+
                 compiled_model = None
                 for i, config in enumerate(cpu_configs):
                     try:
-                        logger.info(f"Trying CPU config {i+1}/{len(cpu_configs)}: {config}")
-                        compiled_model = ie.compile_model(
-                            model=model,
-                            device_name="CPU",
-                            config=config
-                        )
-                        logger.info(f"OpenVINO model compiled successfully with config: {config}")
-                        break
+                        logger.info(
+                            f"Trying CPU config {i+1}/{len(cpu_configs)}: {config}")
+
+                        # Add timeout to prevent hanging
+                        def compile_with_timeout():
+                            nonlocal compiled_model
+                            try:
+                                compiled_model = ie.compile_model(
+                                    model=model,
+                                    device_name="CPU",
+                                    config=config
+                                )
+                            except Exception as e:
+                                logger.warning(f"Compilation failed: {e}")
+
+                        # Run compilation in separate thread with timeout
+                        thread = threading.Thread(target=compile_with_timeout)
+                        thread.daemon = True
+                        thread.start()
+                        thread.join(timeout=30)  # 30 second timeout
+
+                        if thread.is_alive():
+                            logger.warning(
+                                f"Config {config} timed out after 30 seconds")
+                            continue
+
+                        if compiled_model is not None:
+                            logger.info(
+                                f"OpenVINO model compiled successfully with config: {config}")
+                            break
+                        else:
+                            logger.warning(f"Config {config} failed")
+
                     except Exception as config_e:
                         logger.warning(f"Config {config} failed: {config_e}")
                         continue
-                
+
                 if compiled_model is None:
-                    logger.error("All CPU configurations failed")
+                    logger.error("All CPU configurations failed or timed out")
                     return None
-                    
+
                 return compiled_model
             except Exception as e:
                 logger.error("Failed to compile OpenVINO model: %s", e)
@@ -315,7 +349,7 @@ class SignLanguageProcessor:
         # Check if we can perform recognition
         if not self.can_recognize():
             return None, 0
-            
+
         # Handle dummy model mode
         if self.use_dummy_model or self.compiled_model == "dummy":
             return self._dummy_recognize()
@@ -428,36 +462,37 @@ class SignLanguageProcessor:
     def _dummy_recognize(self):
         """Dummy recognition for testing without actual model"""
         import random
-        
+
         # Set recognition in progress to prevent concurrent calls
         self.recognition_in_progress = True
         current_time = time.time()
-        
+
         try:
             if len(self.hands_keypoints) > 0:
                 # Simulate processing time
                 time.sleep(0.1)
-                
+
                 # Return random word with confidence
                 available_words = ["안녕하세요", "서울", "부산", "거리", "무엇", "너"]
                 selected_word = random.choice(available_words)
                 confidence = random.uniform(0.6, 0.9)
-                
-                logger.info("Dummy recognition: %s (confidence: %.4f)", selected_word, confidence)
-                
+
+                logger.info("Dummy recognition: %s (confidence: %.4f)",
+                            selected_word, confidence)
+
                 # Update timing and clear processed frames
                 self.last_recognition_time = current_time
                 self.hands_keypoints = self.hands_keypoints[-20:] if len(
                     self.hands_keypoints) > 20 else []
-                
+
                 return selected_word, confidence
-            
+
             return None, 0
-            
+
         except Exception as e:
             logger.error("Dummy recognition error: %s", e)
             return None, 0
-            
+
         finally:
             # Always reset recognition in progress flag
             self.recognition_in_progress = False
