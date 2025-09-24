@@ -18,17 +18,19 @@ import asyncio
 import logging
 import os
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+# Configure logging with environment-based level
+log_level = os.getenv('LOG_LEVEL', 'INFO').upper()
+logging.basicConfig(level=getattr(logging, log_level, logging.INFO))
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="SignGPT Server",
               description="Sign Language Processing API", version="1.0.0")
 
-# CORS 설정
+# CORS 설정 - Koyeb 최적화
+allowed_origins = os.getenv('ALLOWED_ORIGINS', '*').split(',')
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 프로덕션에서는 구체적인 도메인으로 제한
+    allow_origins=allowed_origins,  # 환경 변수로 설정 가능
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -67,7 +69,10 @@ class SignLanguageProcessor:
         self.is_recognizing = False
         self.last_recognition_time = 0
         self.recognition_in_progress = False
-        self.max_buffer_size = 120  # Maximum keypoints to store
+
+        # Koyeb 최적화: 환경 변수로 설정 가능하도록 수정
+        # Maximum keypoints to store
+        self.max_buffer_size = int(os.getenv('MAX_BUFFER_SIZE', '120'))
         self.frame_counter = 0      # Counter for frame skipping
 
         # Load configuration
@@ -90,10 +95,15 @@ class SignLanguageProcessor:
         ]
 
         # Recognition parameters - optimized for real-time processing
+        # Koyeb 최적화: 환경 변수로 설정 가능하도록 수정
         self.confidence_threshold = 0.6
-        self.min_frames_required = 30    # Increased for better accuracy
-        self.recognition_interval = 1.0  # Reduced for faster response
-        self.frame_skip_rate = 2         # Skip every N frames to reduce load
+        # Increased for better accuracy
+        self.min_frames_required = int(os.getenv('MIN_FRAMES_REQUIRED', '30'))
+        self.recognition_interval = float(
+            # Reduced for faster response
+            os.getenv('RECOGNITION_INTERVAL', '1.0'))
+        # Skip every N frames to reduce load
+        self.frame_skip_rate = int(os.getenv('FRAME_SKIP_RATE', '2'))
 
         # Camera settings
         self.flip_camera = False         # Camera horizontal flip (mirror mode)

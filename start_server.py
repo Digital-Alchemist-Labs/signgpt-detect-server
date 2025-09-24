@@ -31,8 +31,10 @@ def check_dependencies():
 
 def check_model_files():
     """Check if OpenVINO model files exist"""
-    model_xml = "/Users/jaylee_83/Documents/_DigitalAlchemistLabs/SignGPT-Client/ckpts/openvino_ir/model.xml"
-    model_bin = "/Users/jaylee_83/Documents/_DigitalAlchemistLabs/SignGPT-Client/ckpts/openvino_ir/model.bin"
+    # 현재 디렉토리 기준으로 모델 파일 경로 설정
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    model_xml = os.path.join(current_dir, "ckpts", "openvino_ir", "model.xml")
+    model_bin = os.path.join(current_dir, "ckpts", "openvino_ir", "model.bin")
     
     if os.path.exists(model_xml) and os.path.exists(model_bin):
         logger.info("Model files found")
@@ -47,10 +49,12 @@ def start_server():
     """Start the FastAPI server"""
     try:
         logger.info("Starting SignGPT Server...")
+        # 환경 변수에서 포트 읽기 (Koyeb 지원)
+        port = os.getenv("PORT", "8000")
         subprocess.run([
             "uvicorn", "app:app", 
             "--host", "0.0.0.0", 
-            "--port", "8000", 
+            "--port", port, 
             "--reload"
         ], check=True)
     except subprocess.CalledProcessError as e:

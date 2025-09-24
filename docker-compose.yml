@@ -1,0 +1,30 @@
+version: "3.8"
+
+services:
+  signgpt-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: signgpt-detect-server
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount model files if they exist locally
+      - ./ckpts:/app/ckpts:ro
+      - ./configs:/app/configs:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - signgpt-network
+
+networks:
+  signgpt-network:
+    driver: bridge
