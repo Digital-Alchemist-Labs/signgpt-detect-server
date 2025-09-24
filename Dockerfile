@@ -4,32 +4,17 @@ FROM python:3.11-slim
 # Set working directory
 WORKDIR /app
 
-# Install system dependencies (optimized for Koyeb)
+# Install system dependencies (minimal approach)
 RUN apt-get update && apt-get install -y \
-    libglib2.0-0 \
-    libsm6 \
-    libxext6 \
-    libxrender-dev \
-    libgomp1 \
-    libgthread-2.0-0 \
-    libgtk-3-0 \
-    libgl1-mesa-glx \
-    libgstreamer1.0-0 \
-    libgstreamer-plugins-base1.0-0 \
-    libavcodec-dev \
-    libavformat-dev \
-    libswscale-dev \
-    libv4l-dev \
-    libxvidcore-dev \
-    libx264-dev \
-    libjpeg-dev \
-    libpng-dev \
-    libtiff-dev \
-    libatlas-base-dev \
-    gfortran \
     curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && apt-get clean
+    wget \
+    libglib2.0-0 \
+    libgomp1 \
+    && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libgstreamer1.0-0 \
+    libgtk-3-0 \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements first for better caching
 COPY requirements.txt pyproject.toml ./
