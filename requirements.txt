@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+websockets
+pydantic
+opencv-python
+mediapipe
+numpy
+openvino
+PyYAML
+python-multipart

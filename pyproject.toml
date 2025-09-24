@@ -1,0 +1,18 @@
+[project]
+name = "signgpt-detect-server"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.117.1",
+    "mediapipe>=0.10.21",
+    "numpy>=1.26.4",
+    "opencv-python>=4.11.0.86",
+    "openvino>=2025.3.0",
+    "pydantic>=2.11.9",
+    "python-multipart>=0.0.20",
+    "pyyaml>=6.0.2",
+    "uvicorn>=0.37.0",
+    "websockets>=15.0.1",
+]
